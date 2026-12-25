@@ -1,0 +1,80 @@
+name: Build and deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  # Host name of your container registry, e.g. gitea.example.com (repository variable, required)
+  REGISTRY: ${{ vars.REGISTRY }}
+  # owner/repo of wherever this repo lives, e.g. development/keyring
+  IMAGE: ${{ vars.REGISTRY }}/${{ gitea.repository }}
+  CONTAINER_NAME: keyring
+  APP_PORT: ${{ vars.APP_PORT || '3000' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check configuration
+        run: |
+          if [ -z "$REGISTRY" ]; then
+            echo "Set the repository variable REGISTRY to your container registry host, e.g. gitea.example.com"
+            exit 1
+          fi
+
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Log in to Gitea registry
+        run: echo "${{ secrets.REGISTRY_TOKEN }}" | docker login "$REGISTRY" -u "${{ secrets.REGISTRY_USER }}" --password-stdin
+
+      - name: Build image
+        run: |
+          docker build \
+            -t "$IMAGE:${{ gitea.sha }}" \
+            -t "$IMAGE:latest" \
+            .
+
+      - name: Push image
+        run: |
+          docker push "$IMAGE:${{ gitea.sha }}"
+          docker push "$IMAGE:latest"
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1
+        env:
+          REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          TAG: ${{ gitea.sha }}
+          # App configuration
+          DATABASE_URL: ${{ secrets.KEYRING_DATABASE_URL }}
+          KEYRING_SECRET: ${{ secrets.KEYRING_SECRET }}
+          APP_URL: ${{ vars.KEYRING_APP_URL }}
+          APP_TZ: ${{ vars.TZ || 'Europe/Stockholm' }}
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          port: ${{ secrets.DEPLOY_PORT || '22' }}
+          envs: REGISTRY,IMAGE,CONTAINER_NAME,APP_PORT,REGISTRY_USER,REGISTRY_TOKEN,TAG,DATABASE_URL,KEYRING_SECRET,APP_URL,APP_TZ
+          script: |
+            set -e
+            echo "$REGISTRY_TOKEN" | docker login "$REGISTRY" -u "$REGISTRY_USER" --password-stdin
+            docker pull "$IMAGE:$TAG"
+            docker rm -f "$CONTAINER_NAME" 2>/dev/null || true
+            docker run -d \
+              --name "$CONTAINER_NAME" \
+              --restart unless-stopped \
+              -p "$APP_PORT:3000" \
+              -e DATABASE_URL="$DATABASE_URL" \
+              -e KEYRING_SECRET="$KEYRING_SECRET" \
+              -e APP_URL="$APP_URL" \
+              -e TZ="$APP_TZ" \
+              "$IMAGE:$TAG"
+            docker image prune -f

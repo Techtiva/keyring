@@ -1,0 +1,14 @@
+# Local development database:  docker compose -f docker-compose.dev.yml up -d
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: keyring
+      POSTGRES_PASSWORD: keyring
+      POSTGRES_DB: keyring
+    ports:
+      - "5432:5432"
+    volumes:
+      - keyring-db:/var/lib/postgresql/data
+volumes:
+  keyring-db:
